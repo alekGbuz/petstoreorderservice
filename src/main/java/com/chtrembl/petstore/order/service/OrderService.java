@@ -3,6 +3,7 @@ package com.chtrembl.petstore.order.service;
 import com.chtrembl.petstore.order.exception.OrderNotFoundException;
 import com.chtrembl.petstore.order.model.Order;
 import com.chtrembl.petstore.order.model.Product;
+import com.chtrembl.petstore.order.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.Cache;
@@ -23,16 +24,19 @@ public class OrderService {
     private static final String ORDERS = "orders";
     private final CacheManager cacheManager;
     private final ProductService productService;
+    private final Optional<OrderRepository> orderRepository;
 
     @Cacheable(ORDERS)
     public Order createOrder(String orderId) {
         log.info("Creating new order with id: {} and caching it", orderId);
-        return Order.builder()
+        Order order = Order.builder()
                 .id(orderId)
                 .products(new ArrayList<>())
                 .status(Order.Status.PLACED)
                 .complete(false)
                 .build();
+        persistToCosmosDb(order, "create");
+        return order;
     }
 
     /**
@@ -134,6 +138,7 @@ public class OrderService {
         if (cache != null) {
             cache.put(order.getId(), cachedOrder);
         }
+        persistToCosmosDb(cachedOrder, "update");
 
         return cachedOrder;
     }
@@ -249,6 +254,20 @@ public class OrderService {
                         incomingProduct.getId(), quantity, cachedOrder.getId());
             }
         }
+    }
+
+    private void persistToCosmosDb(Order order, String operation) {
+        orderRepository.ifPresent(repo -> {
+            try {
+                log.info("CosmosDB {}: persisting order {}", operation, order.getId());
+                repo.save(order);
+                log.debug("CosmosDB {}: successfully persisted order {}", operation, order.getId());
+            } catch (Exception e) {
+                // CosmosDB failure must not break the in-memory cache path
+                log.error("CosmosDB {}: failed to persist order {} — {}",
+                        operation, order.getId(), e.getMessage(), e);
+            }
+        });
     }
 
     public void enrichOrderWithProductDetails(Order order, List<Product> availableProducts) {
